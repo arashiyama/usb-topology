@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a3b4e"/>
+      <stop offset="1" stop-color="#121a23"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/>
+  <rect x="102" y="102" width="820" height="820" rx="184" fill="none" stroke="#ffffff" stroke-opacity=".10" stroke-width="4"/>
+  <!-- links: one fast, one ordinary, one slow -->
+  <path d="M330 512H478V312H612" fill="none" stroke="#5aa9ff" stroke-width="34" stroke-linejoin="round"/>
+  <path d="M330 512H612" fill="none" stroke="#5aa9ff" stroke-width="34"/>
+  <path d="M478 512V712H612" fill="none" stroke="#aab6c3" stroke-width="20" stroke-linejoin="round" stroke-dasharray="44 30"/>
+  <!-- the Mac -->
+  <rect x="204" y="436" width="152" height="152" rx="34" fill="#e6ebf0"/>
+  <!-- a hub, with its four ports -->
+  <rect x="612" y="252" width="212" height="120" rx="14" fill="#19212a" stroke="#5aa9ff" stroke-width="16"/>
+  <rect x="790" y="274" width="26" height="14" fill="#5aa9ff"/>
+  <rect x="790" y="295" width="26" height="14" fill="#5aa9ff"/>
+  <rect x="790" y="316" width="26" height="14" fill="#5aa9ff"/>
+  <rect x="790" y="337" width="26" height="14" fill="#5aa9ff"/>
+  <!-- two devices -->
+  <rect x="612" y="452" width="212" height="120" rx="60" fill="#f2b632"/>
+  <rect x="612" y="652" width="212" height="120" rx="60" fill="#f2b632"/>
+</svg>
