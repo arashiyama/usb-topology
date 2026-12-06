@@ -4,23 +4,24 @@
 <meta charset="utf-8">
 <title>USB Topology</title>
 <style>
-/* Layout idea: a wiring schematic. Summary line, then one left-to-right tree (Mac > controller > hubs > device), then the parts list. */
+/* Layout idea: a wiring schematic. Summary and health first, then left-to-right trees (Mac > controller > hubs > device) for USB and Thunderbolt, then the parts list and the activity log. */
 :root {
   color-scheme: light dark;
   --bg: #f3f5f7; --panel: #ffffff; --ink: #17202b; --muted: #5d6b7a; --line: #cfd6de;
   --ss: #1668c7;   /* SuperSpeed: the blue of a USB 3 socket */
   --hs: #3b4654;   /* High-Speed: the black of a USB 2 socket */
   --fs: #a8620a;   /* Full-Speed and Low-Speed */
+  --tb: #6b4fd8;   /* Thunderbolt */
   --dev: #fff3d6; --dev-edge: #c98a12;
-  --bad: #c2362b; --ok: #1f8a4c;   /* health, separate from the speed colours */
+  --bad: #c2362b; --warn: #b05e00; --ok: #1f8a4c;   /* health, separate from the link colours */
   --body: -apple-system, "Helvetica Neue", sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #11161c; --panel: #19212a; --ink: #e6ebf0; --muted: #94a2b1; --line: #33404d;
-    --ss: #5aa9ff; --hs: #aab6c3; --fs: #e6a23c; --dev: #3a2f14; --dev-edge: #d9a030;
-    --bad: #ff6b5e; --ok: #4cc38a;
+    --ss: #5aa9ff; --hs: #aab6c3; --fs: #e6a23c; --tb: #a897ff; --dev: #3a2f14; --dev-edge: #d9a030;
+    --bad: #ff6b5e; --warn: #ffb454; --ok: #4cc38a;
   }
 }
 * { box-sizing: border-box; }
@@ -29,14 +30,27 @@ body { background: var(--bg); color: var(--ink); font: 14px/1.5 var(--body); -we
 main { padding: 22px 22px 40px; display: flex; flex-direction: column; gap: 18px; }
 h1 { font: 700 24px/1.1 var(--body); letter-spacing: -.01em; margin: 0; }
 h2 { font: 600 16px/1.2 var(--body); margin: 0; }
-header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 10px 24px; }
-.status { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+h3 { font: 600 13px/1.2 var(--body); margin: 6px 0 0; color: var(--muted); }
+header, .head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 10px 24px; }
+.status, .hint { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.hint { margin: 0; max-width: 95ch; }
 .counts { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 10px 0 0; padding: 0; list-style: none; color: var(--muted); font-variant-numeric: tabular-nums; }
 .counts b { font: 700 20px/1 var(--body); margin-right: 6px; color: var(--ink); }
+.counts li.ok { color: var(--ok); font-weight: 600; }
 section { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
 .scroll { overflow-x: auto; }
 svg { display: block; height: auto; }
-.empty-state { color: var(--muted); padding: 30px 0; text-align: center; }
+.empty-state { color: var(--muted); padding: 18px 0; }
+button { font: 500 12.5px var(--body); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--muted); }
+button:focus-visible { outline: 2px solid var(--ss); outline-offset: 2px; }
+
+.alert { background: var(--panel); border: 1px solid var(--bad); border-left-width: 5px; border-radius: 6px; padding: 10px 14px; }
+.alert.slow { border-color: var(--warn); }
+.alert + .alert { margin-top: 8px; }
+.alert b { color: var(--bad); }
+.alert.slow b { color: var(--warn); }
+.alert p { margin: 2px 0 0; color: var(--muted); max-width: 95ch; }
 
 .edge { fill: none; stroke-linejoin: round; }
 .e-int { stroke: var(--line); stroke-width: 1.5; }
@@ -44,6 +58,7 @@ svg { display: block; height: auto; }
 .e-5g  { stroke: var(--ss); stroke-width: 2.4; }
 .e-480 { stroke: var(--hs); stroke-width: 2; }
 .e-12  { stroke: var(--fs); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.e-tb  { stroke: var(--tb); stroke-width: 3.5; }
 .node rect { fill: var(--panel); stroke: var(--muted); stroke-width: 1.2; }
 .node .nm { font: 600 12.5px var(--body); fill: var(--ink); }
 .node .sb { font: 400 10.5px var(--mono); fill: var(--muted); }
@@ -58,20 +73,26 @@ svg { display: block; height: auto; }
 .k-hub .port { stroke: none; fill: var(--muted); }
 .k-hub.s-10g .port, .k-hub.s-5g .port { fill: var(--ss); }
 .k-dev rect { fill: var(--dev); stroke: var(--dev-edge); stroke-width: 1.6; }
+.k-tbdev rect { stroke: var(--tb); stroke-width: 1.8; }
 .node.warn > rect:first-of-type { stroke: var(--bad); stroke-width: 2.2; }
 .node.warn-down > rect:first-of-type { stroke: var(--bad); stroke-width: 1.4; stroke-dasharray: 4 3; }
 .node.warn .port, .node.warn-down .port { fill: var(--bad); }
+.node.slow > rect:first-of-type { stroke: var(--warn); stroke-width: 2.2; }
 .badge circle { fill: var(--bad); }
+.badge.slow circle { fill: var(--warn); }
 .badge text { fill: #fff; font: 700 12px var(--body); text-anchor: middle; }
 .note { font: italic 400 11.5px var(--body); fill: var(--muted); }
+.cap { font: 400 10px var(--mono); fill: var(--muted); }
 
 .legend { display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 12.5px; color: var(--muted); align-items: center; }
 .legend span { display: inline-flex; align-items: center; gap: 7px; }
 .legend i { display: inline-block; width: 30px; height: 0; border-top: 3.5px solid var(--ss); }
 .legend i.hs { border-top: 2px solid var(--hs); }
 .legend i.fs { border-top: 1.5px dashed var(--fs); }
+.legend i.tbl { border-top: 3.5px solid var(--tb); }
 .legend i.hub { width: 22px; height: 13px; border: 1.2px solid var(--muted); border-radius: 2px; }
 .legend i.bad { width: 22px; height: 13px; border: 2.2px solid var(--bad); border-radius: 2px; }
+.legend i.slw { width: 22px; height: 13px; border: 2.2px solid var(--warn); border-radius: 2px; }
 .legend i.dv { width: 22px; height: 13px; border: 1.6px solid var(--dev-edge); background: var(--dev); border-radius: 7px; }
 
 table { border-collapse: collapse; width: 100%; font-size: 13px; }
@@ -80,15 +101,16 @@ td { padding: 6px 10px; border-bottom: 1px solid var(--line); white-space: nowra
 tr:last-child td { border-bottom: 0; }
 td.m { font: 12px var(--mono); font-variant-numeric: tabular-nums; }
 td.bus { color: var(--muted); font-weight: 600; font-size: 12px; background: var(--bg); }
+td.wrap { white-space: normal; min-width: 230px; }
+td.t { color: var(--muted); font-variant-numeric: tabular-nums; }
 .ind { display: inline-block; width: calc(var(--d) * 16px); }
 .chip { display: inline-block; font-size: 11px; font-weight: 500; padding: 0 6px; border-radius: 3px; border: 1px solid var(--muted); color: var(--muted); margin-right: 6px; }
 .chip.c-dev { border-radius: 9px; border-color: var(--dev-edge); background: var(--dev); color: var(--ink); }
-.chip.c-bad { border-color: var(--bad); color: var(--bad); margin: 0 0 0 8px; }
-.alert { background: var(--panel); border: 1px solid var(--bad); border-left-width: 5px; border-radius: 6px; padding: 10px 14px; }
-.alert + .alert { margin-top: 8px; }
-.alert b { color: var(--bad); }
-.alert p { margin: 2px 0 0; color: var(--muted); max-width: 95ch; }
-.counts li.ok { color: var(--ok); font-weight: 600; }
+.chip.c-bad, .chip.c-out { border-color: var(--bad); color: var(--bad); }
+.chip.c-slow, .chip.c-speed { border-color: var(--warn); color: var(--warn); }
+.chip.c-in { border-color: var(--ok); color: var(--ok); }
+td .chip.c-bad, td .chip.c-slow { margin: 0 0 0 8px; }
+td.ev .chip { margin: 0; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; background: var(--ss); }
 .dot.d-480 { background: var(--hs); }
 .dot.d-12 { background: var(--fs); }
@@ -108,26 +130,42 @@ td.bus { color: var(--muted); font-weight: 600; font-size: 12px; background: var
   <div id="health" hidden></div>
 
   <section>
-    <h2>Wiring</h2>
+    <h2>USB wiring</h2>
     <div class="scroll" id="diagram"><div class="empty-state">Reading USB buses…</div></div>
     <div class="legend">
       <span><i></i>5 Gb/s or faster</span>
       <span><i class="hs"></i>480 Mb/s</span>
       <span><i class="fs"></i>12 Mb/s or slower</span>
       <span><i class="hub"></i>Hub</span>
-      <span><i class="bad"></i>USB 3 hub with no USB 2.0 side</span>
       <span><i class="dv"></i>Device</span>
+      <span><i class="bad"></i>USB 3 hub with no USB 2.0 side</span>
+      <span><i class="slw"></i>Possibly running slow</span>
     </div>
   </section>
 
   <section>
-    <h2>Parts list</h2>
+    <h2>Thunderbolt</h2>
+    <div class="scroll" id="tb"><div class="empty-state">Reading Thunderbolt ports…</div></div>
+    <div id="extdisks"></div>
+  </section>
+
+  <section>
+    <h2>USB parts list</h2>
     <div class="scroll">
       <table>
-        <thead><tr><th>Name</th><th>Vendor</th><th>VID:PID</th><th>Link speed</th><th>Location ID</th><th>Serial</th><th>Power</th></tr></thead>
+        <thead><tr><th>Name</th><th>Vendor</th><th>VID:PID</th><th>Link speed</th><th>Location ID</th><th>Serial</th><th>Power</th><th>Storage</th></tr></thead>
         <tbody id="rows"></tbody>
       </table>
     </div>
+  </section>
+
+  <section>
+    <div class="head">
+      <h2>Activity</h2>
+      <button type="button" id="clear" onclick="clearLog()">Clear log</button>
+    </div>
+    <p class="hint">Connections, disconnections and speed changes, newest first. Changes are recorded while the app is running; anything that changed while it was closed is noted the next time it opens.</p>
+    <div class="scroll" id="log"></div>
   </section>
 </main>
 
@@ -147,6 +185,10 @@ const NW = 172, NH = 46, GAP = 46, ROW = 62, PAD = 14;
 const esc = s => String(s).replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
 const hex = (n, w) => (n >>> 0).toString(16).padStart(w, "0");
 const clip = (s, n) => s.length > n ? s.slice(0, n - 1) + "…" : s;
+const $ = id => document.getElementById(id);
+const plural = (n, w) => `<b>${n}</b>${w}${n === 1 ? "" : "s"}`;
+const fmtSize = n => !n ? "" : n >= 1e12 ? +(n / 1e12).toFixed(2) + " TB" : n >= 1e9 ? +(n / 1e9).toFixed(1) + " GB" : Math.round(n / 1e6) + " MB";
+const usbVersion = bcd => bcd ? (bcd >> 8) + "." + ((bcd >> 4) & 15) + ((bcd & 15) || "") : "";
 
 function speedOf(bps) {
   if (!bps) return null;
@@ -160,17 +202,30 @@ function controllerName(s) {
   return /XHCI/i.test(s || "") ? (core + " xHCI").trim() : core || "Host controller";
 }
 
-function build(raw, host) {
+function raidOf(bsd, slow) {
+  const set = ((slow && slow.raid) || []).find(r => (r.members || []).some(m => m.startsWith(bsd + "s")));
+  return set ? `RAID set ${set.name || set.bsd} (${[set.level, (set.members || []).length + " disks", fmtSize(set.size)].filter(Boolean).join(", ")})` : "";
+}
+
+// ---------- USB model ----------
+function build(raw, host, usbDisks, slow) {
   const byLoc = (a, b) => (a.loc >>> 0) - (b.loc >>> 0);
+  const usbBsds = new Set();
   const device = r => {
     const vid = hex(r.vid || 0, 4), id = vid + ":" + hex(r.pid || 0, 4), sp = speedOf(r.speed);
+    const disks = (usbDisks[String(r.loc)] || []).map(d => {
+      usbBsds.add(d.bsd);
+      return [d.bsd, d.media, fmtSize(d.size), (d.volumes || []).join(", ") || raidOf(d.bsd || "", slow)].filter(Boolean).join(" · ");
+    });
     return {
       kind: r.cls === 9 ? "hub" : "dev",
       name: (r.product || r.entry || "Unnamed device").trim(),
       sub: [sp && sp.label, id].filter(Boolean).join(" · "),
-      speed: sp, bps: r.speed || 0, vid, warn: "", id, vendor: (r.vendor || "").trim(), guess: VENDORS[vid] || "",
+      speed: sp, bps: r.speed || 0, bcd: r.bcd || 0, vid, warn: "", slow: "", id,
+      vendor: (r.vendor || "").trim(), guess: VENDORS[vid] || "",
       loc: "0x" + hex(r.loc || 0, 8), serial: r.serial || "",
       power: r.ma ? +(r.ma * 5 / 1000).toFixed(2) + " W (" + r.ma + " mA)" : "",
+      disks, caption: disks.join("; "),
       kids: (r.kids || []).slice().sort(byLoc).map(device)
     };
   };
@@ -179,6 +234,7 @@ function build(raw, host) {
     return { kind: "bus", name: "Bus 0x" + hex((r.loc >>> 24) & 255, 2), sub: controllerName(r.ioclass || r.entry),
              kids, note: kids.length ? "" : "nothing attached" };
   });
+
   // A USB 3 hub is two hubs in one box. Pair every SuperSpeed hub with a USB 2.0 hub beside it;
   // one left unpaired has lost its USB 2.0 side, and so has every hub chip behind it.
   const faults = [];
@@ -191,76 +247,195 @@ function build(raw, host) {
       if (i < 0) i = pool.findIndex(h => h.vid === s.vid);
       if (i < 0 && pool.length) i = 0;
       const mate = i < 0 ? null : pool.splice(i, 1)[0];
+      if (mate) mate.paired = true;
       if (upstream) { s.warn = "down"; upstream.behind++; }
       else if (!mate) { s.warn = "top"; s.behind = 0; s.bus = bus.name; faults.push(s); }
       check(s.kids, mate ? mate.kids : [], bus, upstream || (mate ? null : s));
     }
   };
   buses.forEach(b => check(b.kids, b.kids, b, null));
-  return { faults, ssHubs, kind: "host", name: host.name || "This Mac", sub: [host.chip, host.model].filter(Boolean).join(" · "), kids: buses };
+
+  // Links that look slower than the hardware can manage. A device reports the USB version it was
+  // built to (bcdUSB): 2.10 or later on a 480 Mb/s link usually means USB 3 hardware that fell back.
+  const slows = [];
+  const scan = (n, bus, underSlowHub) => {
+    let here = false;
+    if (n.kind === "hub" && n.bps && n.bps < 5e9 && n.bcd >= 0x210 && !n.paired && !underSlowHub) {
+      n.slow = `This looks like the USB 2.0 half of a USB 3 hub (it reports USB ${usbVersion(n.bcd)}) with no SuperSpeed half beside it, so everything on it is limited to 480 Mb/s. A USB 2.0 cable, port or upstream hub is the usual cause.`;
+      here = true;
+    } else if (n.kind === "dev" && n.bps && n.bps < 5e9 && (n.bcd >= 0x300 || (n.bcd >= 0x210 && n.disks.length)) && !underSlowHub) {
+      n.slow = `It is linked at ${n.speed.label} but reports USB ${usbVersion(n.bcd)}, so it can probably run faster. A USB 2.0 cable, port or hub in the path is the usual cause.`;
+    }
+    if (n.slow) { n.bus = bus; slows.push(n); }
+    n.kids.forEach(k => scan(k, bus, underSlowHub || here));
+  };
+  buses.forEach(b => b.kids.forEach(k => scan(k, b.name, false)));
+
+  const tree = { kind: "host", name: host.name || "This Mac", sub: [host.chip, host.model].filter(Boolean).join(" · "), kids: buses };
+  return { tree, faults, slows, ssHubs, usbBsds };
 }
 
-function render(raw, host) {
-  const tree = build(raw, host || {});
-  let row = 0, maxDepth = 0;
+// ---------- Thunderbolt model ----------
+function buildTB(tb, host) {
+  const mode = m => ({ thunderbolt_one: "Thunderbolt 1", thunderbolt_two: "Thunderbolt 2", thunderbolt_three: "Thunderbolt 3",
+                       thunderbolt_four: "Thunderbolt 4", usb_four: "USB4" }[m] || (m || "").replace(/_/g, " "));
+  let count = 0;
+  const dev = d => {
+    count++;
+    const up = d.receptacle_upstream_ambiguous_tag || {};
+    return { kind: "tbdev", edge: "tb", name: d._name || d.device_name_key || "Thunderbolt device",
+             sub: [up.current_speed_key, mode(d.mode_key)].filter(Boolean).join(" · "),
+             vendor: d.vendor_name_key || "", uid: d.switch_uid_key || d._name, kids: (d._items || []).map(dev) };
+  };
+  const ports = tb.map(b => {
+    const rec = b.receptacle_1_tag || {}, kids = (b._items || []).map(dev);
+    return { kind: "bus", port: +rec.receptacle_id_key || 0, name: "Thunderbolt port " + (rec.receptacle_id_key || "?"),
+             sub: rec.current_speed_key || "", kids, note: kids.length ? "" : "no Thunderbolt device" };
+  }).sort((a, b) => a.port - b.port);
+  return { tree: { kind: "host", name: host.name || "This Mac", sub: [host.chip, host.model].filter(Boolean).join(" · "), kids: ports }, count };
+}
+
+// ---------- drawing ----------
+function diagram(tree, aria) {
+  let row = 0, maxDepth = 0, hasCap = false;
   (function layout(n, d) {
     maxDepth = Math.max(maxDepth, d);
+    if (n.caption) hasCap = true;
     n.x = PAD + d * (NW + GAP);
     n.kids.forEach(k => layout(k, d + 1));
     n.y = n.kids.length ? (n.kids[0].y + n.kids[n.kids.length - 1].y) / 2 : PAD + row++ * ROW;
   })(tree, 0);
   const cols = Math.max(maxDepth + 1, 3);
-  const W = PAD * 2 + cols * NW + (cols - 1) * GAP + (maxDepth < 2 ? 0 : 0), H = PAD * 2 + (row - 1) * ROW + NH;
-
-  const edges = [], nodes = [], rows = [];
-  let hubs = 0, devs = 0;
-  (function draw(n, d) {
+  const W = PAD * 2 + cols * NW + (cols - 1) * GAP + (hasCap ? 130 : 0), H = PAD * 2 + (row - 1) * ROW + NH + (hasCap ? 14 : 0);
+  const edges = [], nodes = [];
+  (function draw(n) {
     const { x, y } = n;
-    if (n.kind === "bus") rows.push(`<tr><td class="bus" colspan="7">${esc(n.name)} · ${esc(n.sub)}${n.note ? " · " + n.note : ""}</td></tr>`);
-    if (n.kind === "hub" || n.kind === "dev") {
-      n.kind === "hub" ? hubs++ : devs++;
-      const vendor = n.vendor ? esc(n.vendor) : n.guess ? `<span class="guess">${esc(n.guess)} (from vendor ID)</span>` : "–";
-      rows.push(`<tr><td><span class="ind" style="--d:${d - 2}"></span><span class="chip c-${n.kind}">${n.kind === "hub" ? "Hub" : "Device"}</span>${esc(n.name)}${n.warn ? `<span class="chip c-bad">${n.warn === "top" ? "No USB 2.0 side" : "No USB 2.0 side (upstream fault)"}</span>` : ""}</td>`
-        + `<td>${vendor}</td><td class="m">${n.id}</td>`
-        + `<td class="m">${n.speed ? `<span class="dot d-${n.speed.cls === "5g" ? "10g" : n.speed.cls}"></span>${n.speed.label}` : "–"}</td>`
-        + `<td class="m">${n.loc}</td><td class="m">${esc(n.serial || "–")}</td><td class="m">${esc(n.power || "–")}</td></tr>`);
-    }
     for (const k of n.kids) {
       const x1 = x + NW, y1 = y + NH / 2, y2 = k.y + NH / 2, mx = x1 + GAP / 2;
-      edges.push(`<path class="edge e-${k.speed ? k.speed.cls : "int"}" d="M${x1} ${y1}H${mx}V${y2}H${k.x}"/>`);
-      draw(k, d + 1);
+      edges.push(`<path class="edge e-${k.edge || (k.speed ? k.speed.cls : "int")}" d="M${x1} ${y1}H${mx}V${y2}H${k.x}"/>`);
+      draw(k);
     }
-    const cls = `node k-${n.kind}` + (n.speed ? ` s-${n.speed.cls}` : "") + (n.note ? " empty" : "") + (n.warn === "top" ? " warn" : n.warn ? " warn-down" : "");
+    const cls = `node k-${n.kind}` + (n.speed ? ` s-${n.speed.cls}` : "") + (n.note ? " empty" : "")
+      + (n.warn === "top" ? " warn" : n.warn ? " warn-down" : "") + (n.slow ? " slow" : "");
     const rx = n.kind === "dev" ? 23 : n.kind === "hub" ? 3 : 8;
     let g = `<g class="${cls}"><title>${esc(n.name)}${n.vendor ? " · " + esc(n.vendor) : ""}</title><rect x="${x}" y="${y}" width="${NW}" height="${NH}" rx="${rx}"/>`;
     if (n.kind === "hub") for (let i = 0; i < 4; i++)
       g += `<rect class="port" x="${x + NW - 5}" y="${(y + 8 + i * 8.4).toFixed(1)}" width="5" height="4.6"/>`;
     const tx = x + (n.kind === "dev" ? 18 : 11);
     g += `<text class="nm" x="${tx}" y="${y + 19}">${esc(clip(n.name, n.kind === "dev" ? 20 : 22))}</text>`
-       + `<text class="sb" x="${tx}" y="${y + 35}">${esc(clip(n.sub, 23))}</text></g>`;
+       + `<text class="sb" x="${tx}" y="${y + 35}">${esc(clip(n.sub || "", 23))}</text></g>`;
     nodes.push(g);
-    if (n.warn === "top") nodes.push(`<g class="badge"><title>No USB 2.0 hub found alongside this USB 3 hub</title><circle cx="${x + NW - 14}" cy="${y}" r="9"/><text x="${x + NW - 14}" y="${y + 4.3}">!</text></g>`);
-    if (n.note) nodes.push(`<text class="note" x="${x + NW + 14}" y="${y + NH / 2 + 4}">${n.note}</text>`);
-  })(tree, 0);
+    const badge = (extra, tip) => nodes.push(`<g class="badge${extra}"><title>${esc(tip)}</title><circle cx="${x + NW - 14}" cy="${y}" r="9"/><text x="${x + NW - 14}" y="${y + 4.3}">!</text></g>`);
+    if (n.warn === "top") badge("", "No USB 2.0 hub found alongside this USB 3 hub");
+    else if (n.slow) badge(" slow", "Possibly running slower than it can");
+    if (n.note) nodes.push(`<text class="note" x="${x + NW + 14}" y="${y + NH / 2 + 4}">${esc(n.note)}</text>`);
+    if (n.caption) nodes.push(`<text class="cap" x="${x + 14}" y="${y + NH + 12}">${esc(clip(n.caption, 48))}</text>`);
+  })(tree);
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;min-width:${Math.round(W * 0.8)}px;max-width:${W}px" role="img" aria-label="${esc(aria)}">${edges.join("")}${nodes.join("")}</svg>`;
+}
+
+// ---------- activity log (the app stores it between launches) ----------
+let state = { log: [], snap: {} };
+const seen = {};                       // which parts have been compared since this launch
+function boot(saved) { if (saved && Array.isArray(saved.log)) state = { log: saved.log, snap: saved.snap || {} }; renderLog(); }
+function save() { try { window.webkit.messageHandlers.store.postMessage(JSON.stringify(state)); } catch (e) {} }
+function clearLog() { state.log = []; save(); renderLog(); }
+
+function track(part, cur, label) {
+  const prev = state.snap[part], away = !seen[part], t = Date.now(), events = [];
+  seen[part] = true;
+  if (!prev) {
+    events.push({ t, type: "start", name: `Logging started with ${Object.keys(cur).length} ${label} present` });
+  } else {
+    for (const k in cur) {
+      if (!prev[k]) events.push({ t, type: "in", name: cur[k].name, where: cur[k].where, detail: cur[k].speed, away });
+      else if (prev[k].speed !== cur[k].speed) events.push({ t, type: "speed", name: cur[k].name, where: cur[k].where, detail: prev[k].speed + " → " + cur[k].speed, away });
+    }
+    for (const k in prev) if (!cur[k]) events.push({ t, type: "out", name: prev[k].name, where: prev[k].where, detail: "", away });
+  }
+  state.snap[part] = cur;
+  if (events.length) { state.log = state.log.concat(events).slice(-1000); save(); }
+}
+
+function renderLog() {
+  const label = { in: "Connected", out: "Disconnected", speed: "Speed changed", start: "Started" };
+  const rows = state.log.slice(-200).reverse().map(e =>
+    `<tr><td class="t">${new Date(e.t).toLocaleString([], { dateStyle: "medium", timeStyle: "medium" })}</td>`
+    + `<td class="ev"><span class="chip c-${e.type}">${label[e.type] || e.type}</span></td>`
+    + `<td>${esc(e.name || "")}${e.away ? ` <span class="guess">(while the app was closed)</span>` : ""}</td>`
+    + `<td class="m">${esc(e.where || "")}</td><td class="m">${esc(e.detail || "")}</td></tr>`);
+  $("log").innerHTML = rows.length
+    ? `<table><thead><tr><th>When</th><th>Event</th><th>What</th><th>Where</th><th>Detail</th></tr></thead><tbody>${rows.join("")}</tbody></table>`
+    : `<div class="empty-state">No changes recorded yet.</div>`;
+  $("clear").hidden = !rows.length;
+}
+
+// ---------- page ----------
+function render(fast, slow, host) {
+  host = host || {};
+  const { tree, faults, slows, ssHubs, usbBsds } = build(fast && fast.usb, host, (fast && fast.usbDisks) || {}, slow);
+
+  const rows = [], snap = {};
+  let hubs = 0, devs = 0;
+  (function walk(n, d, bus) {
+    if (n.kind === "bus") { bus = n.name; rows.push(`<tr><td class="bus" colspan="8">${esc(n.name)} · ${esc(n.sub)}${n.note ? " · " + n.note : ""}</td></tr>`); }
+    if (n.kind === "hub" || n.kind === "dev") {
+      n.kind === "hub" ? hubs++ : devs++;
+      snap[n.loc + " " + n.id] = { name: n.name, where: bus + " · " + n.loc, speed: n.speed ? n.speed.label : "" };
+      const vendor = n.vendor ? esc(n.vendor) : n.guess ? `<span class="guess">${esc(n.guess)} (from vendor ID)</span>` : "–";
+      const chip = n.warn ? `<span class="chip c-bad">${n.warn === "top" ? "No USB 2.0 side" : "No USB 2.0 side (upstream fault)"}</span>`
+                 : n.slow ? `<span class="chip c-slow">Possibly slow</span>` : "";
+      rows.push(`<tr><td><span class="ind" style="--d:${d - 2}"></span><span class="chip c-${n.kind}">${n.kind === "hub" ? "Hub" : "Device"}</span>${esc(n.name)}${chip}</td>`
+        + `<td>${vendor}</td><td class="m">${n.id}</td>`
+        + `<td class="m">${n.speed ? `<span class="dot d-${n.speed.cls === "5g" ? "10g" : n.speed.cls}"></span>${n.speed.label}` : "–"}</td>`
+        + `<td class="m">${n.loc}</td><td class="m">${esc(n.serial || "–")}</td><td class="m">${esc(n.power || "–")}</td>`
+        + `<td class="wrap">${n.disks.length ? n.disks.map(esc).join("<br>") : "–"}</td></tr>`);
+    }
+    n.kids.forEach(k => walk(k, d + 1, bus));
+  })(tree, 0, "");
 
   const buses = tree.kids.length, idle = tree.kids.filter(b => !b.kids.length).length;
-  const plural = (n, w) => `<b>${n}</b>${w}${n === 1 ? "" : "s"}`;
-  document.getElementById("title").textContent = (host && host.name ? host.name + " " : "") + "USB Topology";
-  document.getElementById("counts").innerHTML =
+  $("title").textContent = (host.name ? host.name + " " : "") + "USB Topology";
+  $("counts").innerHTML =
     `<li>${plural(buses, "host controller")}${idle ? `, ${idle} with nothing attached` : ""}</li><li>${plural(hubs, "hub")}</li><li>${plural(devs, "device")}</li>`
-    + (tree.ssHubs && !tree.faults.length ? `<li class="ok">Every USB 3 hub shows its USB 2.0 side</li>` : "");
-  const health = document.getElementById("health");
-  health.hidden = !tree.faults.length;
-  health.innerHTML = tree.faults.map(f => `<div class="alert"><b>USB 2.0 side missing:</b> ${esc(f.name)} on ${esc(f.bus)} (${f.loc})`
-    + `${f.behind ? `, plus ${f.behind} hub chip${f.behind === 1 ? "" : "s"} behind it` : ""}`
-    + `<p>This USB 3 hub has no USB 2.0 hub alongside it, so USB 2.0 devices plugged into it will not be detected. If another cable and another Mac port do not bring it back, the hub is faulty.</p></div>`).join("");
-  document.getElementById("diagram").innerHTML = buses
-    ? `<svg viewBox="0 0 ${W} ${H}" style="width:100%;min-width:${Math.round(W * 0.8)}px;max-width:${Math.round(W * 1.25)}px" role="img" aria-label="USB topology: ${buses} host controllers, ${hubs} hubs and ${devs} devices, drawn left to right from the Mac to each device">${edges.join("")}${nodes.join("")}</svg>`
+    + (ssHubs && !faults.length ? `<li class="ok">Every USB 3 hub shows its USB 2.0 side</li>` : "");
+  $("health").hidden = !(faults.length + slows.length);
+  $("health").innerHTML = faults.map(f => `<div class="alert"><b>USB 2.0 side missing:</b> ${esc(f.name)} on ${esc(f.bus)} (${f.loc})`
+      + `${f.behind ? `, plus ${f.behind} hub chip${f.behind === 1 ? "" : "s"} behind it` : ""}`
+      + `<p>This USB 3 hub has no USB 2.0 hub alongside it, so USB 2.0 devices plugged into it will not be detected. If another cable and another Mac port do not bring it back, the hub is faulty.</p></div>`).join("")
+    + slows.map(s => `<div class="alert slow"><b>Possibly running slow:</b> ${esc(s.name)} on ${esc(s.bus)} (${s.loc})<p>${esc(s.slow)}</p></div>`).join("");
+  $("diagram").innerHTML = buses
+    ? diagram(tree, `USB topology: ${buses} host controllers, ${hubs} hubs and ${devs} devices, drawn left to right from the Mac to each device`)
     : `<div class="empty-state">macOS reported no USB controllers.</div>`;
-  document.getElementById("rows").innerHTML = rows.join("") || `<tr><td colspan="7" class="guess">Nothing to list.</td></tr>`;
-  document.getElementById("status").textContent =
-    "Updated " + new Date().toLocaleTimeString() + " · redraws when a device is plugged in or removed";
+  $("rows").innerHTML = rows.join("") || `<tr><td colspan="8" class="guess">Nothing to list.</td></tr>`;
+  if (fast && fast.usb) track("usb", snap, "USB devices and hubs");
+
+  // Thunderbolt, and external disks that are not on USB
+  if (!slow) {
+    $("tb").innerHTML = `<div class="empty-state">Reading Thunderbolt ports…</div>`;
+    $("extdisks").innerHTML = "";
+  } else {
+    const t = buildTB(slow.tb || [], host), tbSnap = {};
+    (function walk(n, port) {
+      if (n.kind === "bus") port = n.name;
+      if (n.kind === "tbdev") tbSnap[n.uid] = { name: n.name, where: port, speed: n.sub };
+      n.kids.forEach(k => walk(k, port));
+    })(t.tree, "");
+    $("tb").innerHTML = t.tree.kids.length
+      ? diagram(t.tree, `Thunderbolt topology: ${t.tree.kids.length} ports and ${t.count} devices`)
+      : `<div class="empty-state">macOS reported no Thunderbolt ports.</div>`;
+    track("tb", tbSnap, "Thunderbolt devices");
+    const others = (slow.ext || []).filter(d => !usbBsds.has(d.bsd));
+    $("extdisks").innerHTML = others.length
+      ? `<h3>External disks not on USB</h3><p class="hint">macOS does not say which enclosure each of these sits in.</p><div class="scroll"><table><thead><tr><th>Disk</th><th>Model</th><th>Size</th><th>Connection</th><th>Part of</th></tr></thead><tbody>`
+        + others.map(d => `<tr><td class="m">${esc(d.bsd)}</td><td>${esc(d.media || "–")}</td><td class="m">${fmtSize(d.size) || "–"}</td><td>${esc(d.bus || "–")}</td><td>${esc(raidOf(d.bsd, slow) || "–")}</td></tr>`).join("")
+        + `</tbody></table></div>`
+      : "";
+  }
+  renderLog();
+  $("status").textContent = "Updated " + new Date().toLocaleTimeString() + " · redraws when a device is plugged in or removed";
 }
+renderLog();
 </script>
 </body>
 </html>
