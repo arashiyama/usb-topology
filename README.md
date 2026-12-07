@@ -74,3 +74,7 @@ Run the binary inside the app bundle with:
 - Because of that signature, macOS may refuse to let the app post its own notifications. When that happens the app posts them through the system script runner instead, and they appear under Script Editor in Notification settings.
 - macOS does not report which Thunderbolt enclosure a disk sits in, so the app lists those disks without placing them.
 - The log only covers the time the app is running. Changes made while it was closed are noted when it next starts, stamped with the start time because the real time is not known.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
