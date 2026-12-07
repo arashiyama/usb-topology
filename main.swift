@@ -1,6 +1,8 @@
 import Cocoa
 import WebKit
 import UniformTypeIdentifiers
+import UserNotifications
+import ServiceManagement
 
 // Runs a command and returns its stdout.
 func run(_ path: String, _ args: [String]) -> Data? {
@@ -150,21 +152,47 @@ if args.contains("--dump") {
     print("{\"fast\":\(fastJSON() ?? "null"),\"slow\":\(slowJSON() ?? "null"),\"host\":\(hostJSON(full: true))}")
     exit(0)
 }
+// --status reports whether start at login and notifications are switched on.
+if args.contains("--status") {
+    let login = ["not registered", "enabled", "requires approval in System Settings", "not found"]
+    let raw = SMAppService.mainApp.status.rawValue
+    print("start at login: \(raw < login.count ? login[raw] : String(raw))")
+    UNUserNotificationCenter.current().getNotificationSettings { settings in
+        let names = [UNAuthorizationStatus.notDetermined: "not decided yet", .denied: "denied", .authorized: "allowed", .provisional: "provisional"]
+        print("notifications: \(names[settings.authorizationStatus] ?? "unknown")")
+        if settings.authorizationStatus == .authorized { exit(0) }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { allowed, error in
+            print("asking again: \(allowed ? "allowed" : "refused")\(error.map { " (\($0.localizedDescription))" } ?? "")")
+            exit(0)
+        }
+    }
+    RunLoop.main.run(until: Date().addingTimeInterval(5))
+    exit(1)
+}
 // --export-pdf <path> writes the page as a PDF without showing a window, then quits.
 var exportPath: String? = nil
 if let i = args.firstIndex(of: "--export-pdf"), i + 1 < args.count { exportPath = args[i + 1] }
 
 // MARK: App
 
-final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandler {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate,
+                         WKNavigationDelegate, WKScriptMessageHandler, UNUserNotificationCenterDelegate {
     var window: NSWindow!
     var web: WKWebView!
+    var statusItem: NSStatusItem?
+    var statusText = "Reading USB buses…"
+    var problems = 0
     var fast = ""
     var slow = "null"
     var drawn = ""
     var host = hostJSON(full: false)
     var fastBusy = false
     var slowBusy = false
+    var slowTick = 0
+    var quietUntil = Date.distantPast
+    var activity: NSObjectProtocol?
+    let headless = exportPath != nil
+    let defaults = UserDefaults.standard
 
     // The activity log lives here so it survives quitting the app.
     let stateURL: URL = {
@@ -176,20 +204,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func applicationDidFinishLaunching(_ note: Notification) {
         let config = WKWebViewConfiguration()
-        config.userContentController.add(self, name: "store")
+        for name in ["store", "notify", "status"] { config.userContentController.add(self, name: name) }
         web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1320, height: 900), configuration: config)
         web.navigationDelegate = self
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1320, height: 900),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
         window.title = "USB Topology"
+        window.isReleasedWhenClosed = false
+        window.delegate = self
         window.contentView = web
-        if exportPath == nil {
+
+        if !headless {
+            defaults.register(defaults: ["notifyDisconnects": true])
             window.center()
             window.setFrameAutosaveName("USBTopologyMain")
-            window.makeKeyAndOrderFront(nil)
             buildMenu()
-            NSApp.activate(ignoringOtherApps: true)
+            buildStatusItem()
+
+            // Keep watching at full rate while there is no window on screen.
+            activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep],
+                                                             reason: "Watching USB devices")
+            // Devices drop and return as the Mac wakes; do not raise notifications about that.
+            NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.quietUntil = Date().addingTimeInterval(20)
+            }
+
+            let center = UNUserNotificationCenter.current()
+            center.delegate = self
+            center.requestAuthorization(options: [.alert, .sound]) { allowed, error in
+                NSLog("USBTopology notifications allowed: %d %@", allowed ? 1 : 0, error?.localizedDescription ?? "")
+            }
+
+            // Start at login is switched on once, the first time this version runs; the menu bar item turns it off.
+            if !defaults.bool(forKey: "didSetUpLoginItem") {
+                defaults.set(true, forKey: "didSetUpLoginItem")
+                do { try SMAppService.mainApp.register() } catch { NSLog("USBTopology login item failed: %@", error.localizedDescription) }
+            }
+            NSLog("USBTopology login item status: %d", SMAppService.mainApp.status.rawValue)
+
+            // Opened by macOS at login: stay in the menu bar. Opened by hand: show the window.
+            let event = NSAppleEventManager.shared().currentAppleEvent
+            let atLogin = event?.eventID == kAEOpenApplication
+                && event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+            if atLogin { NSApp.setActivationPolicy(.accessory) } else { showWindow(nil) }
         }
         let page = Bundle.main.url(forResource: "index", withExtension: "html")!
         web.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
@@ -201,20 +259,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             web.evaluateJavaScript("boot(\(saved))", completionHandler: nil)
         }
         pollFast()
-        pollSlow()
+        pollSlow(force: true)
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.pollFast() }
-        Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.pollSlow() }
+        Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.pollSlow(force: false) }
         DispatchQueue.global().async {
             let full = hostJSON(full: true)
             DispatchQueue.main.async { self.host = full; self.draw() }
         }
     }
 
-    // The page hands back its activity log whenever it changes.
+    // MARK: Messages from the page
+
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard exportPath == nil, message.name == "store", let text = message.body as? String else { return }
-        try? Data(text.utf8).write(to: stateURL, options: .atomic)
+        guard !headless, let text = message.body as? String else { return }
+        if message.name == "store" {
+            try? Data(text.utf8).write(to: stateURL, options: .atomic)
+            return
+        }
+        guard let info = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else { return }
+        if message.name == "notify" {
+            notify(kind: info["kind"] as? String ?? "", title: info["title"] as? String ?? "USB Topology", body: info["body"] as? String ?? "")
+        } else if message.name == "status" {
+            problems = (info["problems"] as? NSNumber)?.intValue ?? 0
+            statusText = info["text"] as? String ?? ""
+            updateStatusItem()
+        }
     }
+
+    func notify(kind: String, title: String, body: String) {
+        if Date() < quietUntil { return }
+        if kind == "disconnect" && !defaults.bool(forKey: "notifyDisconnects") { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { settings in
+            if settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional {
+                center.add(request, withCompletionHandler: nil)
+            } else {
+                // macOS will not let this app post its own notifications, so hand the message to the
+                // system script runner instead. It appears under Script Editor in Notification settings.
+                _ = run("/usr/bin/osascript", ["-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv) subtitle \"USB Topology\"", "-e", "end run", title, body])
+            }
+        }
+    }
+
+    // Show notifications even while the app is frontmost.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound])
+    }
+
+    // Clicking a notification opens the window.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        DispatchQueue.main.async { self.showWindow(nil) }
+        completionHandler()
+    }
+
+    // MARK: Reading the hardware
 
     func pollFast() {
         if fastBusy { return }
@@ -228,8 +333,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
     }
 
-    func pollSlow() {
-        if slowBusy { return }
+    // Thunderbolt and disk details cost more to read, so they are read less often while the window is closed.
+    func pollSlow(force: Bool) {
+        slowTick += 1
+        if slowBusy || (!force && !window.isVisible && slowTick % 3 != 0) { return }
         slowBusy = true
         DispatchQueue.global().async {
             let json = slowJSON()
@@ -259,7 +366,80 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
     }
 
-    @objc func refresh(_ sender: Any?) { drawn = ""; pollFast(); pollSlow() }
+    @objc func refresh(_ sender: Any?) { drawn = ""; pollFast(); pollSlow(force: true) }
+
+    // MARK: Window and menu bar
+
+    @objc func showWindow(_ sender: Any?) {
+        NSApp.setActivationPolicy(.regular)
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    // Closing the window leaves the app watching from the menu bar, without a Dock icon.
+    func windowWillClose(_ notification: Notification) {
+        if !headless { NSApp.setActivationPolicy(.accessory) }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showWindow(nil)
+        return true
+    }
+
+    func buildStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        let menu = NSMenu()
+        menu.delegate = self
+        item.menu = menu
+        statusItem = item
+        updateStatusItem()
+    }
+
+    func updateStatusItem() {
+        guard let button = statusItem?.button else { return }
+        let symbol = problems > 0 ? "exclamationmark.triangle.fill" : "cable.connector"
+        if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "USB Topology") {
+            image.isTemplate = true
+            button.image = image
+            button.title = ""
+        } else {
+            button.title = problems > 0 ? "USB !" : "USB"
+        }
+        button.toolTip = statusText
+    }
+
+    func item(_ title: String, _ action: Selector, _ key: String = "") -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.target = self
+        return item
+    }
+
+    // The menu bar menu is rebuilt each time it opens so its ticks and status line are current.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let head = NSMenuItem(title: statusText, action: nil, keyEquivalent: "")
+        head.isEnabled = false
+        let login = item("Start at Login", #selector(toggleLogin(_:)))
+        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        let disconnects = item("Notify When Devices Disconnect", #selector(toggleDisconnects(_:)))
+        disconnects.state = defaults.bool(forKey: "notifyDisconnects") ? .on : .off
+        [head, .separator(), item("Show USB Topology", #selector(showWindow(_:))), .separator(), login, disconnects, .separator(),
+         NSMenuItem(title: "Quit USB Topology", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")].forEach(menu.addItem)
+    }
+
+    @objc func toggleLogin(_ sender: Any?) {
+        do {
+            if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() }
+        } catch {
+            fail("Start at Login could not be changed", "\(error.localizedDescription) You can also add or remove the app under System Settings > General > Login Items.")
+        }
+    }
+
+    @objc func toggleDisconnects(_ sender: Any?) {
+        defaults.set(!defaults.bool(forKey: "notifyDisconnects"), forKey: "notifyDisconnects")
+    }
 
     // MARK: PDF export
 
@@ -277,7 +457,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     @objc func exportPDF(_ sender: Any?) {
         makePDF { data in
-            guard let data = data else { return self.fail("The page could not be turned into a PDF.") }
+            guard let data = data else { return self.fail("Export failed", "The page could not be turned into a PDF.") }
             let stamp = DateFormatter()
             stamp.dateFormat = "yyyy-MM-dd HH.mm"
             let panel = NSSavePanel()
@@ -285,32 +465,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             panel.nameFieldStringValue = "USB Topology \(stamp.string(from: Date())).pdf"
             panel.beginSheetModal(for: self.window) { response in
                 guard response == .OK, let url = panel.url else { return }
-                do { try data.write(to: url) } catch { self.fail("The PDF could not be saved: \(error.localizedDescription)") }
+                do { try data.write(to: url) } catch { self.fail("Export failed", "The PDF could not be saved: \(error.localizedDescription)") }
             }
         }
     }
 
-    func fail(_ text: String) {
+    func fail(_ title: String, _ text: String) {
         let alert = NSAlert()
-        alert.messageText = "Export failed"
+        alert.messageText = title
         alert.informativeText = text
-        alert.beginSheetModal(for: window, completionHandler: nil)
+        if window.isVisible {
+            alert.beginSheetModal(for: window, completionHandler: nil)
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+        }
     }
-
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func buildMenu() {
         let main = NSMenu()
         func add(_ title: String, _ items: [NSMenuItem]) {
-            let item = NSMenuItem(), menu = NSMenu(title: title)
+            let entry = NSMenuItem(), menu = NSMenu(title: title)
             items.forEach(menu.addItem)
-            item.submenu = menu
-            main.addItem(item)
-        }
-        func mine(_ title: String, _ action: Selector, _ key: String) -> NSMenuItem {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
-            item.target = self
-            return item
+            entry.submenu = menu
+            main.addItem(entry)
         }
         add("USB Topology", [
             NSMenuItem(title: "About USB Topology", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: ""),
@@ -319,7 +497,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             NSMenuItem(title: "Quit USB Topology", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"),
         ])
         add("File", [
-            mine("Export as PDF…", #selector(exportPDF(_:)), "e"),
+            item("Export as PDF…", #selector(exportPDF(_:)), "e"),
             .separator(),
             NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"),
         ])
@@ -327,7 +505,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"),
             NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"),
         ])
-        add("View", [mine("Refresh", #selector(refresh(_:)), "r")])
+        add("View", [item("Refresh", #selector(refresh(_:)), "r")])
         add("Window", [
             NSMenuItem(title: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"),
         ])

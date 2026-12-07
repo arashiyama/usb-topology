@@ -110,6 +110,7 @@ td.t { color: var(--muted); font-variant-numeric: tabular-nums; }
 .chip.c-slow, .chip.c-speed { border-color: var(--warn); color: var(--warn); }
 .chip.c-in { border-color: var(--ok); color: var(--ok); }
 td .chip.c-bad, td .chip.c-slow { margin: 0 0 0 8px; }
+#drops, #log { display: flex; flex-direction: column; gap: 8px; }
 td.ev .chip { margin: 0; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; background: var(--ss); }
 .dot.d-480 { background: var(--hs); }
@@ -164,8 +165,9 @@ td.ev .chip { margin: 0; }
       <h2>Activity</h2>
       <button type="button" id="clear" onclick="clearLog()">Clear log</button>
     </div>
-    <p class="hint">Connections, disconnections and speed changes, newest first. Changes are recorded while the app is running; anything that changed while it was closed is noted the next time it opens.</p>
-    <div class="scroll" id="log"></div>
+    <p class="hint">Connections, disconnections and speed changes, newest first. The app keeps recording from the menu bar after this window is closed; anything that changed while it was not running is noted the next time it starts.</p>
+    <div id="drops"></div>
+    <div id="log"></div>
   </section>
 </main>
 
@@ -336,11 +338,15 @@ function diagram(tree, aria) {
 
 // ---------- activity log (the app stores it between launches) ----------
 let state = { log: [], snap: {} };
+let knownProblems = null;             // problems already on screen, so only new ones raise a notification
 const seen = {};                       // which parts have been compared since this launch
 function boot(saved) { if (saved && Array.isArray(saved.log)) state = { log: saved.log, snap: saved.snap || {} }; renderLog(); }
 function save() { try { window.webkit.messageHandlers.store.postMessage(JSON.stringify(state)); } catch (e) {} }
 function clearLog() { state.log = []; save(); renderLog(); }
 
+function post(name, payload) { try { window.webkit.messageHandlers[name].postMessage(JSON.stringify(payload)); } catch (e) {} }
+
+// Compares what is connected now with what was connected last time and logs the differences.
 function track(part, cur, label) {
   const prev = state.snap[part], away = !seen[part], t = Date.now(), events = [];
   seen[part] = true;
@@ -348,25 +354,53 @@ function track(part, cur, label) {
     events.push({ t, type: "start", name: `Logging started with ${Object.keys(cur).length} ${label} present` });
   } else {
     for (const k in cur) {
-      if (!prev[k]) events.push({ t, type: "in", name: cur[k].name, where: cur[k].where, detail: cur[k].speed, away });
-      else if (prev[k].speed !== cur[k].speed) events.push({ t, type: "speed", name: cur[k].name, where: cur[k].where, detail: prev[k].speed + " → " + cur[k].speed, away });
+      if (!prev[k]) events.push({ t, type: "in", k, name: cur[k].name, where: cur[k].where, detail: cur[k].speed, away });
+      else if (prev[k].speed !== cur[k].speed) events.push({ t, type: "speed", k, name: cur[k].name, where: cur[k].where, detail: prev[k].speed + " → " + cur[k].speed, away });
     }
-    for (const k in prev) if (!cur[k]) events.push({ t, type: "out", name: prev[k].name, where: prev[k].where, detail: "", away });
+    for (const k in prev) if (!cur[k]) events.push({ t, type: "out", k, name: prev[k].name, where: prev[k].where, detail: "", away });
   }
   state.snap[part] = cur;
   if (events.length) { state.log = state.log.concat(events).slice(-1000); save(); }
+  return events;
+}
+
+// Asks the app to raise notifications for disconnections seen while it was running.
+function announce(events, what) {
+  const outs = events.filter(e => e.type === "out" && !e.away);
+  if (outs.length === 1) post("notify", { kind: "disconnect", title: `${what} device disconnected`, body: `${outs[0].name} (${outs[0].where})` });
+  else if (outs.length > 1) post("notify", { kind: "disconnect", title: `${outs.length} ${what} devices disconnected`, body: outs.map(e => e.name).join(", ") });
+  const hourAgo = Date.now() - 3600e3;
+  for (const e of outs) {
+    const n = state.log.filter(x => x.type === "out" && x.t >= hourAgo && (x.k || x.name) === e.k).length;
+    if (n === 3) post("notify", { kind: "dropout", title: "Device keeps dropping out", body: `${e.name} has disconnected 3 times in the last hour (${e.where})` });
+  }
 }
 
 function renderLog() {
+  // Dropouts: how often each device has disconnected recently.
+  const now = Date.now(), dayAgo = now - 864e5, weekAgo = now - 6048e5, drops = {};
+  for (const e of state.log) {
+    if (e.type !== "out" || e.t < weekAgo) continue;
+    const d = drops[e.k || e.name] || (drops[e.k || e.name] = { name: e.name, where: e.where, day: 0, week: 0, last: 0 });
+    d.week++; if (e.t >= dayAgo) d.day++; d.last = Math.max(d.last, e.t);
+  }
+  const when = t => new Date(t).toLocaleString([], { dateStyle: "medium", timeStyle: "medium" });
+  const list = Object.values(drops).sort((a, b) => b.day - a.day || b.week - a.week || b.last - a.last);
+  $("drops").innerHTML = `<h3>Dropouts in the last 7 days</h3>` + (list.length
+    ? `<div class="scroll"><table><thead><tr><th>Device</th><th>Where</th><th>Last 24 hours</th><th>Last 7 days</th><th>Most recent</th></tr></thead><tbody>`
+      + list.map(d => `<tr><td>${esc(d.name || "")}${d.day >= 3 ? `<span class="chip c-slow">Repeated</span>` : ""}</td><td class="m">${esc(d.where || "")}</td>`
+        + `<td class="m">${d.day}</td><td class="m">${d.week}</td><td class="t">${when(d.last)}</td></tr>`).join("") + `</tbody></table></div>`
+    : `<div class="empty-state">No disconnections recorded in the last 7 days.</div>`);
+
   const label = { in: "Connected", out: "Disconnected", speed: "Speed changed", start: "Started" };
   const rows = state.log.slice(-200).reverse().map(e =>
-    `<tr><td class="t">${new Date(e.t).toLocaleString([], { dateStyle: "medium", timeStyle: "medium" })}</td>`
+    `<tr><td class="t">${when(e.t)}</td>`
     + `<td class="ev"><span class="chip c-${e.type}">${label[e.type] || e.type}</span></td>`
     + `<td>${esc(e.name || "")}${e.away ? ` <span class="guess">(while the app was closed)</span>` : ""}</td>`
     + `<td class="m">${esc(e.where || "")}</td><td class="m">${esc(e.detail || "")}</td></tr>`);
-  $("log").innerHTML = rows.length
-    ? `<table><thead><tr><th>When</th><th>Event</th><th>What</th><th>Where</th><th>Detail</th></tr></thead><tbody>${rows.join("")}</tbody></table>`
-    : `<div class="empty-state">No changes recorded yet.</div>`;
+  $("log").innerHTML = `<h3>Events</h3>` + (rows.length
+    ? `<div class="scroll"><table><thead><tr><th>When</th><th>Event</th><th>What</th><th>Where</th><th>Detail</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>`
+    : `<div class="empty-state">No changes recorded yet.</div>`);
   $("clear").hidden = !rows.length;
 }
 
@@ -408,7 +442,17 @@ function render(fast, slow, host) {
     ? diagram(tree, `USB topology: ${buses} host controllers, ${hubs} hubs and ${devs} devices, drawn left to right from the Mac to each device`)
     : `<div class="empty-state">macOS reported no USB controllers.</div>`;
   $("rows").innerHTML = rows.join("") || `<tr><td colspan="8" class="guess">Nothing to list.</td></tr>`;
-  if (fast && fast.usb) track("usb", snap, "USB devices and hubs");
+  if (fast && fast.usb) {
+    announce(track("usb", snap, "USB devices and hubs"), "USB");
+    // Notify when a problem appears, not on every redraw while it persists.
+    const problems = {};
+    faults.forEach(f => problems["fault " + f.loc] = { title: "USB 2.0 side missing", body: `${f.name} on ${f.bus} (${f.loc}). USB 2.0 devices plugged into it will not be detected.` });
+    slows.forEach(x => problems["slow " + x.loc] = { title: "Possibly running slow", body: `${x.name} on ${x.bus} (${x.loc}) is linked slower than it looks able to run.` });
+    if (knownProblems) for (const k in problems) if (!knownProblems[k]) post("notify", Object.assign({ kind: "health" }, problems[k]));
+    knownProblems = problems;
+    const n = faults.length + slows.length, first = faults[0] ? "USB 2.0 side missing on " + faults[0].name : slows[0] ? slows[0].name + " possibly running slow" : "";
+    post("status", { problems: n, text: n ? `${n} problem${n === 1 ? "" : "s"}: ${clip(first, 60)}` : ssHubs ? "Every USB 3 hub shows its USB 2.0 side" : "No problems found" });
+  }
 
   // Thunderbolt, and external disks that are not on USB
   if (!slow) {
@@ -424,7 +468,7 @@ function render(fast, slow, host) {
     $("tb").innerHTML = t.tree.kids.length
       ? diagram(t.tree, `Thunderbolt topology: ${t.tree.kids.length} ports and ${t.count} devices`)
       : `<div class="empty-state">macOS reported no Thunderbolt ports.</div>`;
-    track("tb", tbSnap, "Thunderbolt devices");
+    announce(track("tb", tbSnap, "Thunderbolt devices"), "Thunderbolt");
     const others = (slow.ext || []).filter(d => !usbBsds.has(d.bsd));
     $("extdisks").innerHTML = others.length
       ? `<h3>External disks not on USB</h3><p class="hint">macOS does not say which enclosure each of these sits in.</p><div class="scroll"><table><thead><tr><th>Disk</th><th>Model</th><th>Size</th><th>Connection</th><th>Part of</th></tr></thead><tbody>`
