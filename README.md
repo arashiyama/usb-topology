@@ -78,3 +78,7 @@ Run the binary inside the app bundle with:
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
+
+## Support
+
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/W5D52C410W)
