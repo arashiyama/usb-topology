@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>USB Topology</title>
 <style>
-/* Layout idea: a wiring schematic. Summary and health first, then left-to-right trees (Mac > controller > hubs > device) for USB and Thunderbolt, then the parts list and the activity log. */
+/* Layout idea: a wiring schematic. Summary and health first, then left-to-right trees (computer > controller > hubs > device) for USB and Thunderbolt, then the parts list and the activity log. */
 :root {
   color-scheme: light dark;
   --bg: #f3f5f7; --panel: #ffffff; --ink: #17202b; --muted: #5d6b7a; --line: #cfd6de;
@@ -14,8 +14,8 @@
   --tb: #6b4fd8;   /* Thunderbolt */
   --dev: #fff3d6; --dev-edge: #c98a12;
   --bad: #c2362b; --warn: #b05e00; --ok: #1f8a4c;   /* health, separate from the link colours */
-  --body: -apple-system, "Helvetica Neue", sans-serif;
-  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --body: -apple-system, "Helvetica Neue", system-ui, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -165,7 +165,7 @@ td.ev .chip { margin: 0; }
       <h2>Activity</h2>
       <button type="button" id="clear" onclick="clearLog()">Clear log</button>
     </div>
-    <p class="hint">Connections, disconnections and speed changes, newest first. The app keeps recording from the menu bar after this window is closed; anything that changed while it was not running is noted the next time it starts.</p>
+    <p class="hint" id="loghint">Connections, disconnections and speed changes, newest first. The app keeps recording from the menu bar after this window is closed; anything that changed while it was not running is noted the next time it starts.</p>
     <div id="drops"></div>
     <div id="log"></div>
   </section>
@@ -204,18 +204,27 @@ function controllerName(s) {
   return /XHCI/i.test(s || "") ? (core + " xHCI").trim() : core || "Host controller";
 }
 
+// The Mac app is the default. On Linux and Windows usb_topology.py says which system it is reading.
+let OS = "macOS", MACHINE = "Mac";
+
+// True when a RAID member (disk4s2, sdb1, nvme0n1p1, or a whole disk) sits on the given disk.
+const onDisk = (member, bsd) => !!bsd && member.startsWith(bsd) && /^(s\d+|p?\d+)?$/.test(member.slice(bsd.length));
+
 function raidOf(bsd, slow) {
-  const set = ((slow && slow.raid) || []).find(r => (r.members || []).some(m => m.startsWith(bsd + "s")));
+  const set = ((slow && slow.raid) || []).find(r => (r.members || []).some(m => onDisk(m, bsd)));
   return set ? `RAID set ${set.name || set.bsd} (${[set.level, (set.members || []).length + " disks", fmtSize(set.size)].filter(Boolean).join(", ")})` : "";
 }
 
 // ---------- USB model ----------
 function build(raw, host, usbDisks, slow) {
   const byLoc = (a, b) => (a.loc >>> 0) - (b.loc >>> 0);
-  const usbBsds = new Set();
+  const usbBsds = new Set(), ssPairs = new Set();
   const device = r => {
+    // Linux and Windows can say which two hubs are halves of one box: both carry the same "pair" value.
+    if (r.pair && r.cls === 9 && r.speed >= 5e9) ssPairs.add(r.pair);
     const vid = hex(r.vid || 0, 4), id = vid + ":" + hex(r.pid || 0, 4), sp = speedOf(r.speed);
-    const disks = (usbDisks[String(r.loc)] || []).map(d => {
+    // macOS gives each device a location ID; Linux and Windows give a port path such as 1-7.2 instead.
+    const disks = (usbDisks[r.path || String(r.loc)] || []).map(d => {
       usbBsds.add(d.bsd);
       return [d.bsd, d.media, fmtSize(d.size), (d.volumes || []).join(", ") || raidOf(d.bsd || "", slow)].filter(Boolean).join(" · ");
     });
@@ -225,7 +234,7 @@ function build(raw, host, usbDisks, slow) {
       sub: [sp && sp.label, id].filter(Boolean).join(" · "),
       speed: sp, bps: r.speed || 0, bcd: r.bcd || 0, vid, warn: "", slow: "", id,
       vendor: (r.vendor || "").trim(), guess: VENDORS[vid] || "",
-      loc: "0x" + hex(r.loc || 0, 8), serial: r.serial || "",
+      loc: r.path || "0x" + hex(r.loc || 0, 8), serial: r.serial || "", pair: r.pair || "",
       power: r.ma ? +(r.ma * 5 / 1000).toFixed(2) + " W (" + r.ma + " mA)" : "",
       disks, caption: disks.join("; "),
       kids: (r.kids || []).slice().sort(byLoc).map(device)
@@ -233,7 +242,7 @@ function build(raw, host, usbDisks, slow) {
   };
   const buses = ((raw && raw.kids) || []).slice().sort(byLoc).map(r => {
     const kids = (r.kids || []).slice().sort(byLoc).map(device);
-    return { kind: "bus", name: "Bus 0x" + hex((r.loc >>> 24) & 255, 2), sub: controllerName(r.ioclass || r.entry),
+    return { kind: "bus", name: r.name || "Bus 0x" + hex((r.loc >>> 24) & 255, 2), sub: r.sub || controllerName(r.ioclass || r.entry),
              kids, note: kids.length ? "" : "nothing attached" };
   });
 
@@ -245,9 +254,15 @@ function build(raw, host, usbDisks, slow) {
     const pool = hsSide.filter(n => n.kind === "hub" && n.bps < 5e9);
     for (const s of ssSide.filter(n => n.kind === "hub" && n.bps >= 5e9)) {
       ssHubs++;
-      let i = pool.findIndex(h => h.vid === s.vid && h.serial && h.serial === s.serial);
-      if (i < 0) i = pool.findIndex(h => h.vid === s.vid);
-      if (i < 0 && pool.length) i = 0;
+      // Where the system has not said, guess: same maker and serial, then same maker, then whatever is left.
+      // A hub known to be the other half of a different USB 3 hub is never taken as a guess. And when the
+      // system has identified this hub but shows no other half, only an unidentified hub reporting USB 2.1
+      // or later can be it, because the USB 2.0 half of a USB 3 hub always reports at least 2.1.
+      const free = s.pair ? h => !h.pair && h.bcd >= 0x210 : h => !(h.pair && ssPairs.has(h.pair));
+      let i = s.pair ? pool.findIndex(h => h.pair === s.pair) : -1;
+      if (i < 0) i = pool.findIndex(h => free(h) && h.vid === s.vid && h.serial && h.serial === s.serial);
+      if (i < 0) i = pool.findIndex(h => free(h) && h.vid === s.vid);
+      if (i < 0) i = pool.findIndex(free);
       const mate = i < 0 ? null : pool.splice(i, 1)[0];
       if (mate) mate.paired = true;
       if (upstream) { s.warn = "down"; upstream.behind++; }
@@ -273,7 +288,7 @@ function build(raw, host, usbDisks, slow) {
   };
   buses.forEach(b => b.kids.forEach(k => scan(k, b.name, false)));
 
-  const tree = { kind: "host", name: host.name || "This Mac", sub: [host.chip, host.model].filter(Boolean).join(" · "), kids: buses };
+  const tree = { kind: "host", name: host.name || "This " + MACHINE, sub: [host.chip, host.model].filter(Boolean).join(" · "), kids: buses };
   return { tree, faults, slows, ssHubs, usbBsds };
 }
 
@@ -294,7 +309,7 @@ function buildTB(tb, host) {
     return { kind: "bus", port: +rec.receptacle_id_key || 0, name: "Thunderbolt port " + (rec.receptacle_id_key || "?"),
              sub: rec.current_speed_key || "", kids, note: kids.length ? "" : "no Thunderbolt device" };
   }).sort((a, b) => a.port - b.port);
-  return { tree: { kind: "host", name: host.name || "This Mac", sub: [host.chip, host.model].filter(Boolean).join(" · "), kids: ports }, count };
+  return { tree: { kind: "host", name: host.name || "This " + MACHINE, sub: [host.chip, host.model].filter(Boolean).join(" · "), kids: ports }, count };
 }
 
 // ---------- drawing ----------
@@ -341,10 +356,18 @@ let state = { log: [], snap: {} };
 let knownProblems = null;             // problems already on screen, so only new ones raise a notification
 const seen = {};                       // which parts have been compared since this launch
 function boot(saved) { if (saved && Array.isArray(saved.log)) state = { log: saved.log, snap: saved.snap || {} }; renderLog(); }
-function save() { try { window.webkit.messageHandlers.store.postMessage(JSON.stringify(state)); } catch (e) {} }
+function save() { post("store", state); }
 function clearLog() { state.log = []; save(); renderLog(); }
 
-function post(name, payload) { try { window.webkit.messageHandlers[name].postMessage(JSON.stringify(payload)); } catch (e) {} }
+// Messages go to the Mac app when the page runs inside it, and otherwise to usb_topology.py over HTTP.
+const inApp = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.store);
+const served = !inApp && /^https?:$/.test(location.protocol);
+const serverHeaders = { "X-USB-Topology": window.USB_TOPOLOGY_TOKEN || "" };
+function post(name, payload) {
+  const body = JSON.stringify(payload);
+  if (inApp) { try { window.webkit.messageHandlers[name].postMessage(body); } catch (e) {} }
+  else if (served) fetch("/api/" + name, { method: "POST", headers: serverHeaders, body }).catch(() => {});
+}
 
 // Compares what is connected now with what was connected last time and logs the differences.
 function track(part, cur, label) {
@@ -407,6 +430,8 @@ function renderLog() {
 // ---------- page ----------
 function render(fast, slow, host) {
   host = host || {};
+  OS = host.os || "macOS";
+  MACHINE = OS === "macOS" ? "Mac" : "computer";
   const { tree, faults, slows, ssHubs, usbBsds } = build(fast && fast.usb, host, (fast && fast.usbDisks) || {}, slow);
 
   const rows = [], snap = {};
@@ -436,11 +461,11 @@ function render(fast, slow, host) {
   $("health").hidden = !(faults.length + slows.length);
   $("health").innerHTML = faults.map(f => `<div class="alert"><b>USB 2.0 side missing:</b> ${esc(f.name)} on ${esc(f.bus)} (${f.loc})`
       + `${f.behind ? `, plus ${f.behind} hub chip${f.behind === 1 ? "" : "s"} behind it` : ""}`
-      + `<p>This USB 3 hub has no USB 2.0 hub alongside it, so USB 2.0 devices plugged into it will not be detected. If another cable and another Mac port do not bring it back, the hub is faulty.</p></div>`).join("")
+      + `<p>This USB 3 hub has no USB 2.0 hub alongside it, so USB 2.0 devices plugged into it will not be detected. If another cable and another ${MACHINE} port do not bring it back, the hub is faulty.</p></div>`).join("")
     + slows.map(s => `<div class="alert slow"><b>Possibly running slow:</b> ${esc(s.name)} on ${esc(s.bus)} (${s.loc})<p>${esc(s.slow)}</p></div>`).join("");
   $("diagram").innerHTML = buses
-    ? diagram(tree, `USB topology: ${buses} host controllers, ${hubs} hubs and ${devs} devices, drawn left to right from the Mac to each device`)
-    : `<div class="empty-state">macOS reported no USB controllers.</div>`;
+    ? diagram(tree, `USB topology: ${buses} host controllers, ${hubs} hubs and ${devs} devices, drawn left to right from the ${MACHINE} to each device`)
+    : `<div class="empty-state">${OS} reported no USB controllers.</div>`;
   $("rows").innerHTML = rows.join("") || `<tr><td colspan="8" class="guess">Nothing to list.</td></tr>`;
   if (fast && fast.usb) {
     announce(track("usb", snap, "USB devices and hubs"), "USB");
@@ -458,6 +483,10 @@ function render(fast, slow, host) {
   if (!slow) {
     $("tb").innerHTML = `<div class="empty-state">Reading Thunderbolt ports…</div>`;
     $("extdisks").innerHTML = "";
+  } else if (slow.tb === null) {
+    // The host has no way to read Thunderbolt on this system, which is not the same as nothing being plugged in.
+    $("tb").innerHTML = `<div class="empty-state">Thunderbolt details are not available on this ${MACHINE}.</div>`;
+    $("extdisks").innerHTML = "";
   } else {
     const t = buildTB(slow.tb || [], host), tbSnap = {};
     (function walk(n, port) {
@@ -467,11 +496,11 @@ function render(fast, slow, host) {
     })(t.tree, "");
     $("tb").innerHTML = t.tree.kids.length
       ? diagram(t.tree, `Thunderbolt topology: ${t.tree.kids.length} ports and ${t.count} devices`)
-      : `<div class="empty-state">macOS reported no Thunderbolt ports.</div>`;
+      : `<div class="empty-state">${OS === "macOS" ? "macOS reported no Thunderbolt ports." : "No Thunderbolt devices attached."}</div>`;
     announce(track("tb", tbSnap, "Thunderbolt devices"), "Thunderbolt");
     const others = (slow.ext || []).filter(d => !usbBsds.has(d.bsd));
     $("extdisks").innerHTML = others.length
-      ? `<h3>External disks not on USB</h3><p class="hint">macOS does not say which enclosure each of these sits in.</p><div class="scroll"><table><thead><tr><th>Disk</th><th>Model</th><th>Size</th><th>Connection</th><th>Part of</th></tr></thead><tbody>`
+      ? `<h3>External disks not on USB</h3><p class="hint">${OS} does not say which enclosure each of these sits in.</p><div class="scroll"><table><thead><tr><th>Disk</th><th>Model</th><th>Size</th><th>Connection</th><th>Part of</th></tr></thead><tbody>`
         + others.map(d => `<tr><td class="m">${esc(d.bsd)}</td><td>${esc(d.media || "–")}</td><td class="m">${fmtSize(d.size) || "–"}</td><td>${esc(d.bus || "–")}</td><td>${esc(raidOf(d.bsd, slow) || "–")}</td></tr>`).join("")
         + `</tbody></table></div>`
       : "";
@@ -480,6 +509,29 @@ function render(fast, slow, host) {
   $("status").textContent = "Updated " + new Date().toLocaleTimeString() + " · redraws when a device is plugged in or removed";
 }
 renderLog();
+
+// ---------- Linux and Windows ----------
+// The Mac app calls boot() and render() itself. In a browser the page asks usb_topology.py every two seconds instead.
+if (served) {
+  $("loghint").textContent = "Connections, disconnections and speed changes, newest first. Changes are recorded while this page is open; anything that changed while it was closed is noted the next time it is opened.";
+  let booted = false, last = "";
+  const tick = async () => {
+    try {
+      const res = await fetch("/api/data" + (booted ? "" : "?saved=1"), { headers: serverHeaders });
+      if (!res.ok) throw new Error(res.status);
+      const text = await res.text(), data = JSON.parse(text);
+      if (!booted) { booted = true; boot(data.saved); delete data.saved; }
+      // Redraws only when something actually changed.
+      const now = JSON.stringify(data);
+      if (data.fast && now !== last) { last = now; render(data.fast, data.slow, data.host); }
+    } catch (e) {
+      last = "";
+      $("status").textContent = "Lost contact with usb_topology.py. Start it again, then reload this page.";
+    }
+    setTimeout(tick, 2000);
+  };
+  tick();
+}
 </script>
 </body>
 </html>

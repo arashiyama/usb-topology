@@ -1,6 +1,6 @@
 # USB Topology
 
-A small Mac app that draws everything attached to your USB and Thunderbolt ports as a live wiring diagram, and warns you when a hub or cable is misbehaving.
+A small Mac app that draws everything attached to your USB and Thunderbolt ports as a live wiring diagram, and warns you when a hub or cable is misbehaving. The same page also runs on [Linux and Windows](#linux-and-windows), in your browser.
 
 It reads the same information as System Information, but shows it as a tree from the Mac through each controller and hub to every device, and redraws within a couple of seconds when something is plugged in or removed.
 
@@ -43,6 +43,38 @@ The activity log is kept in `~/Library/Application Support/USB Topology/state.js
 
 The app runs on macOS 13 or later, on Apple Silicon and Intel Macs. If you would rather not approve an unsigned download, build it yourself as described below; a locally built copy opens without the warning.
 
+## Linux and Windows
+
+On Linux and Windows the same page is served to your browser by one Python script, `usb_topology.py`. It needs Python 3.8 or later and nothing else.
+
+1. Download or clone this repository, keeping `usb_topology.py` and `index.html` together.
+2. Run it:
+
+   ```sh
+   python3 usb_topology.py     # Linux
+   python usb_topology.py      # Windows
+   ```
+
+3. The page opens in your default browser at `http://127.0.0.1:8732/`. Press Ctrl+C in the terminal to stop.
+
+No administrator or root rights are needed. The script listens only on this computer and answers only the page it served. To look at a Linux machine you reach over SSH, forward the port (`ssh -L 8732:127.0.0.1:8732 host`), run the script there with `--no-browser`, and open the address on your own computer.
+
+| Option | What it does |
+| --- | --- |
+| `--dump` | Prints the data the page is drawn from, as JSON, and exits. |
+| `--port <number>` | Serves the page on another port. |
+| `--no-browser` | Does not open a browser. |
+| `--no-notify` | Does not raise desktop notifications. |
+
+What differs from the Mac app:
+
+- **It lives in a browser tab, not the menu bar.** Changes are recorded, and notifications sent, while the page is open. Anything that changed while it was closed is noted the next time it is opened. Keep it open in one tab only; two tabs would each record the same change.
+- **Hub pairing rarely has to guess.** Windows and recent Linux kernels say which USB 2.0 hub belongs to which USB 3 hub, so the missing USB 2.0 side check stays right when several identical hubs are attached. Where they do not say, the page guesses as the Mac app does.
+- **Location** is the port path (`1-3.2` is port 2 of the hub on port 3 of controller 1) where the Mac app shows a location ID. On Linux this matches `lsusb -t` and the kernel log.
+- **Linux** reads everything from `/sys`: USB, disks and their labels, Thunderbolt and USB4 devices, and software RAID (md) sets. Notifications use `notify-send` if it is installed. The log is kept in `~/.local/state/usb-topology/state.json`.
+- **Windows** reads the USB tree the way Microsoft's USBView does, and labels each USB disk with its disk number and drive letters. It cannot list Thunderbolt devices, because Windows has no general way to ask. Notifications appear under Windows PowerShell. The log is kept in `%APPDATA%\USB Topology\state.json`.
+- **PDF export** is your browser's Print > Save as PDF.
+
 ## Building
 
 Requires macOS 13 or later and the Xcode command-line tools.
@@ -56,7 +88,7 @@ The build is universal: one app for both Apple Silicon and Intel Macs.
 
 `./release.sh` builds the app and zips it as `build/USB-Topology-<version>.zip`, ready to attach to a GitHub Release. Set `SIGN_ID` to a Developer ID Application identity and `NOTARY_PROFILE` to a saved `notarytool` profile to have it signed and notarised by Apple; without them the zip is signed ad hoc.
 
-The app is a single Swift file (`main.swift`) that hosts one web page (`index.html`) in a window. There are no dependencies.
+The app is a single Swift file (`main.swift`) that hosts one web page (`index.html`) in a window. There are no dependencies. On Linux and Windows a single Python file (`usb_topology.py`) reads the hardware and serves the same page.
 
 ### Command-line options
 
