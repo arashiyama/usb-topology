@@ -357,20 +357,22 @@ let knownProblems = null;             // problems already on screen, so only new
 const seen = {};                       // which parts have been compared since this launch
 function boot(saved) { if (saved && Array.isArray(saved.log)) state = { log: saved.log, snap: saved.snap || {} }; renderLog(); }
 function save() { post("store", state); }
-function clearLog() { state.log = []; save(); renderLog(); }
-
-// Messages go to the Mac app when the page runs inside it, and otherwise to usb_topology.py over HTTP.
-const inApp = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.store);
-const served = !inApp && /^https?:$/.test(location.protocol);
-const serverHeaders = { "X-USB-Topology": window.USB_TOPOLOGY_TOKEN || "" };
-function post(name, payload) {
-  const body = JSON.stringify(payload);
-  if (inApp) { try { window.webkit.messageHandlers[name].postMessage(body); } catch (e) {} }
-  else if (served) fetch("/api/" + name, { method: "POST", headers: serverHeaders, body }).catch(() => {});
+function clearLog() {
+  state.log = [];
+  if (served) fetch("/api/clear", { method: "POST", headers: serverHeaders }).catch(() => {});
+  else save();
+  renderLog();
 }
+
+// On Linux and Windows the page is served by usb_topology.py, which keeps the log and raises the
+// notifications itself so that it can go on doing so while no page is open.
+const served = !(window.webkit && window.webkit.messageHandlers) && /^https?:$/.test(location.protocol);
+const serverHeaders = { "X-USB-Topology": window.USB_TOPOLOGY_TOKEN || "" };
+function post(name, payload) { try { window.webkit.messageHandlers[name].postMessage(JSON.stringify(payload)); } catch (e) {} }
 
 // Compares what is connected now with what was connected last time and logs the differences.
 function track(part, cur, label) {
+  if (served) return [];
   const prev = state.snap[part], away = !seen[part], t = Date.now(), events = [];
   seen[part] = true;
   if (!prev) {
@@ -513,17 +515,17 @@ renderLog();
 // ---------- Linux and Windows ----------
 // The Mac app calls boot() and render() itself. In a browser the page asks usb_topology.py every two seconds instead.
 if (served) {
-  $("loghint").textContent = "Connections, disconnections and speed changes, newest first. Changes are recorded while this page is open; anything that changed while it was closed is noted the next time it is opened.";
-  let booted = false, last = "";
+  $("loghint").textContent = "Connections, disconnections and speed changes, newest first. The app keeps recording from the tray after this page is closed; anything that changed while it was not running is noted the next time it starts.";
+  let rev = -1, last = "";
   const tick = async () => {
     try {
-      const res = await fetch("/api/data" + (booted ? "" : "?saved=1"), { headers: serverHeaders });
+      const res = await fetch("/api/data", { headers: serverHeaders });
       if (!res.ok) throw new Error(res.status);
-      const text = await res.text(), data = JSON.parse(text);
-      if (!booted) { booted = true; boot(data.saved); delete data.saved; }
+      const data = await res.json(), now = JSON.stringify([data.fast, data.slow, data.host]);
+      const logChanged = data.rev !== rev;
+      if (logChanged) { state.log = await (await fetch("/api/log", { headers: serverHeaders })).json(); rev = data.rev; }
       // Redraws only when something actually changed.
-      const now = JSON.stringify(data);
-      if (data.fast && now !== last) { last = now; render(data.fast, data.slow, data.host); }
+      if (data.fast && (logChanged || now !== last)) { last = now; render(data.fast, data.slow, data.host); }
     } catch (e) {
       last = "";
       $("status").textContent = "Lost contact with usb_topology.py. Start it again, then reload this page.";

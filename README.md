@@ -45,35 +45,38 @@ The app runs on macOS 13 or later, on Apple Silicon and Intel Macs. If you would
 
 ## Linux and Windows
 
-On Linux and Windows the same page is served to your browser by one Python script, `usb_topology.py`. It needs Python 3.8 or later and nothing else.
+On Linux and Windows one Python script, `usb_topology.py`, does the Mac app's job: it shows the same page in your browser and stays in the tray, recording and notifying after the page is closed. It needs Python 3.8 or later and nothing else.
 
 1. Download or clone this repository, keeping `usb_topology.py` and `index.html` together.
 2. Run it:
 
    ```sh
    python3 usb_topology.py     # Linux
-   python usb_topology.py      # Windows
+   pythonw usb_topology.py     # Windows, with no console window (or python, to keep one)
    ```
 
-3. The page opens in your default browser at `http://127.0.0.1:8732/`. Press Ctrl+C in the terminal to stop.
+3. The page opens in your default browser at `http://127.0.0.1:8732/`, and a blue icon appears in the tray. On Windows 11 new icons start in the overflow area behind the `^` arrow; drag it to the taskbar to keep it in view.
 
-No administrator or root rights are needed. The script listens only on this computer and answers only the page it served. To look at a Linux machine you reach over SSH, forward the port (`ssh -L 8732:127.0.0.1:8732 host`), run the script there with `--no-browser`, and open the address on your own computer.
+Close the page whenever you like. The icon turns red while there is a problem. Click it to open the page again; its menu shows the current status and lets you switch **Start at Login** and disconnection notifications on or off, or quit. Start at Login is off until you switch it on. Running the script a second time opens the page of the copy already running.
+
+No administrator or root rights are needed. The script listens only on this computer and answers only the page it served. To look at a Linux machine you reach over SSH, forward the port (`ssh -L 8732:127.0.0.1:8732 host`), run the script there with `--background`, and open the address on your own computer.
 
 | Option | What it does |
 | --- | --- |
+| `--background` | Starts in the tray without opening the page. Start at Login uses this. |
 | `--dump` | Prints the data the page is drawn from, as JSON, and exits. |
+| `--status` | Reports whether start at login and disconnection notifications are switched on. |
 | `--port <number>` | Serves the page on another port. |
-| `--no-browser` | Does not open a browser. |
+| `--no-tray` | Shows no tray icon. Stop the script with Ctrl+C. |
 | `--no-notify` | Does not raise desktop notifications. |
 
 What differs from the Mac app:
 
-- **It lives in a browser tab, not the menu bar.** Changes are recorded, and notifications sent, while the page is open. Anything that changed while it was closed is noted the next time it is opened. Keep it open in one tab only; two tabs would each record the same change.
+- **The page opens in your browser,** not in a window of its own, and PDF export is the browser's Print > Save as PDF.
 - **Hub pairing rarely has to guess.** Windows and recent Linux kernels say which USB 2.0 hub belongs to which USB 3 hub, so the missing USB 2.0 side check stays right when several identical hubs are attached. Where they do not say, the page guesses as the Mac app does.
 - **Location** is the port path (`1-3.2` is port 2 of the hub on port 3 of controller 1) where the Mac app shows a location ID. On Linux this matches `lsusb -t` and the kernel log.
-- **Linux** reads everything from `/sys`: USB, disks and their labels, Thunderbolt and USB4 devices, and software RAID (md) sets. Notifications use `notify-send` if it is installed. The log is kept in `~/.local/state/usb-topology/state.json`.
-- **Windows** reads the USB tree the way Microsoft's USBView does, and labels each USB disk with its disk number and drive letters. It cannot list Thunderbolt devices, because Windows has no general way to ask. Notifications appear under Windows PowerShell. The log is kept in `%APPDATA%\USB Topology\state.json`.
-- **PDF export** is your browser's Print > Save as PDF.
+- **Linux** reads everything from `/sys`: USB, disks and their labels, Thunderbolt and USB4 devices, and software RAID (md) sets. The tray icon needs PyGObject (`python3-gi`, which desktops normally have) and a tray that shows app indicators: KDE, Xfce, Cinnamon and Ubuntu's GNOME do; plain GNOME needs the AppIndicator extension. Without one the script still records and notifies, with no icon. Notifications use `notify-send`. The log is kept in `~/.local/state/usb-topology/state.json`.
+- **Windows** reads the USB tree the way Microsoft's USBView does, and labels each USB disk with its disk number and drive letters. It cannot list Thunderbolt devices, because Windows has no general way to ask. The log is kept in `%APPDATA%\USB Topology\state.json`.
 
 ## Building
 
